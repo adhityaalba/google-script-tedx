@@ -113,25 +113,53 @@ function getFirstEventbriteOrgId_() {
 function listEventbriteEvents_(orgId, statuses, maxEvents) {
   const token = getRequiredProp_("EVENTBRITE_TOKEN");
 
-  const statusParam = statuses.join(",");
-  const timeFilter = (getConfigValue_("EVENTBRITE_TIME_FILTER") || "all").trim(); // all | past | current_future
+  // Ambil tahun target dari Config (misal: "2026")
+  const rawFilter = (getConfigValue_("EVENTBRITE_TIME_FILTER") || "all").trim();
+  
+  let apiTimeFilter = rawFilter;
+  let targetYear = null;
 
+  // Jika input berupa angka 4 digit (Tahun), set mode filter manual
+  if (/^\d{4}$/.test(rawFilter)) {
+    targetYear = parseInt(rawFilter);
+    // Kita minta "all" ke API supaya bisa filter sendiri tahunnya
+    apiTimeFilter = "all"; 
+  }
+
+  const statusParam = statuses.join(",");
+  
   let url =
     `https://www.eventbriteapi.com/v3/organizations/${encodeURIComponent(orgId)}/events/` +
     `?status=${encodeURIComponent(statusParam)}` +
-    `&time_filter=${encodeURIComponent(timeFilter)}` +   // <-- IMPORTANT
+    `&time_filter=${encodeURIComponent(apiTimeFilter)}` + 
     `&order_by=start_asc&page=1`;
 
   const out = [];
+
   while (url && out.length < maxEvents) {
     const data = fetchJson_(url, { Authorization: `Bearer ${token}` });
+    const eventsList = data.events || [];
 
-    (data.events || []).forEach(e => {
-      if (out.length >= maxEvents) return;
+    for (const e of eventsList) {
+      if (out.length >= maxEvents) break;
+
+      const startISO = e.start?.utc || "";
+      
+      // --- LOGIKA BARU (Greater Equal / >=) ---
+      if (targetYear !== null) {
+        if (!startISO) continue; 
+        const eventYear = new Date(startISO).getFullYear();
+        
+        // REVISI PM: Skip hanya jika tahun event LEBIH KECIL dari target
+        // Jika target 2026, maka 2025 di-skip. 2026, 2027, 2028 masuk.
+        if (eventYear < targetYear) {
+          continue; 
+        }
+      }
+      // ----------------------------------------
 
       const id = e.id;
       const name = e.name?.text || `Event ${id}`;
-      const startISO = e.start?.utc || "";
       const status = e.status || "";
 
       const tc = getEventbriteTicketClassTotals_(id);
@@ -146,14 +174,14 @@ function listEventbriteEvents_(orgId, statuses, maxEvents) {
         currency: tc.currency || (e.currency || ""),
         url: e.url || ""
       });
-    });
+    }
 
     if (data.pagination?.has_more_items) {
       const nextPage = data.pagination.page_number + 1;
       url =
         `https://www.eventbriteapi.com/v3/organizations/${encodeURIComponent(orgId)}/events/` +
         `?status=${encodeURIComponent(statusParam)}` +
-        `&time_filter=${encodeURIComponent(timeFilter)}` +
+        `&time_filter=${encodeURIComponent(apiTimeFilter)}` +
         `&order_by=start_asc&page=${nextPage}`;
     } else {
       url = null;
